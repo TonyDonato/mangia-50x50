@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mangia 50x50</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+body {
+  background: #050816;
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  gap: 8px;
+}
+#hud {
+  display: flex;
+  gap: 16px;
+  font-size: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+#controls-bar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.shift-btn {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid #00e5ff;
+  background: #09142e;
+  color: #00e5ff;
+  font-weight: 700;
+  cursor: pointer;
+}
+canvas {
+  background: #050816;
+  border: 2px solid #2563eb;
+  border-radius: 14px;
+  box-shadow: 0 0 32px rgba(0, 229, 255, 0.22);
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 22, 0.92);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  z-index: 10;
+}
+.hidden { display: none !important; }
+.title {
+  font-size: 42px;
+  font-weight: 900;
+  color: #00e5ff;
+  text-shadow: 0 0 18px #00e5ff;
+}
+input, select {
+  width: 270px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid #38bdf8;
+  background: #0b132b;
+  color: #fff;
+  font-size: 15px;
+}
+button.go {
+  padding: 11px 26px;
+  border-radius: 999px;
+  border: none;
+  background: #39ff14;
+  color: #052e16;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.sub {
+  color: #cbd5e1;
+  font-size: 13px;
+  max-width: 420px;
+  text-align: center;
+  line-height: 1.4;
+}
+</style>
+</head>
+<body>
+<div id="hud">
+  <span id="sp">Monete: 0</span>
+  <span id="sf">Fantasmi: 0</span>
+  <span id="ssh">Shift: -</span>
+  <span id="sst"></span>
+</div>
+<div id="controls-bar">
+  <button class="shift-btn" id="sl">&#8592; Shift Sinistra</button>
+  <button class="shift-btn" id="sr">Shift Destra &#8594;</button>
+</div>
+<canvas id="c" width="600" height="600"></canvas>
+
+<div id="start" class="overlay">
+  <div class="title">MANGIA.IO 50x50</div>
+  <p class="sub">Recinto blu elettrico con ENTRANCE viola ed EXIT verde chiaro. Mangia tutte le monete per far apparire il triangolo giallo; mangia il triangolo per far tornare le monete e rendere vulnerabili i fantasmi.</p>
+  <input id="nm" maxlength="16" value="Tony" />
+  <select id="tm">
+    <option value="giallo">Squadra Gialla Elettrica</option>
+    <option value="blu">Squadra Blu Elettrica</option>
+    <option value="rosso">Squadra Rossa Elettrica</option>
+  </select>
+  <button class="go" id="play">Gioca</button>
+</div>
+
+<div id="over" class="overlay hidden">
+  <div class="title" style="font-size:34px;color:#ff1e8a;text-shadow:0 0 16px #ff1e8a">Sei stato preso!</div>
+  <p id="fs" class="sub" style="font-size:17px"></p>
+  <button class="go" id="retry">Play Again</button>
+</div>
+
+<script>
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host);
+
+let st = null;
+let dead = false;
+let myId = null;
+const keys = { up: false, down: false, left: false, right: false };
+
+function join() {
+  dead = false;
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({
+      type: 'join',
+      name: nm.value.trim() || 'Giocatore',
+      team: tm.value
+    }));
+  }
+  start.classList.add('hidden');
+  over.classList.add('hidden');
+}
+
+play.onclick = join;
+retry.onclick = join;
+
+function sh(d) {
+  if (dead) return;
+  keys.left = d === 'left';
+  keys.right = d === 'right';
+  ssh.textContent = 'Shift: ' + (d === 'left' ? 'Sinistra' : 'Destra');
+  setTimeout(() => {
+    keys.left = false;
+    keys.right = false;
+  }, 140);
+}
+
+sl.onclick = () => sh('left');
+sr.onclick = () => sh('right');
+
+const mk = (code, v) => {
+  if (['ArrowUp', 'KeyW'].includes(code)) keys.up = v;
+  if (['ArrowDown', 'KeyS'].includes(code)) keys.down = v;
+  if (['ArrowLeft', 'KeyA'].includes(code)) {
+    keys.left = v;
+    if (v) ssh.textContent = 'Shift: Sinistra';
+  }
+  if (['ArrowRight', 'KeyD'].includes(code)) {
+    keys.right = v;
+    if (v) ssh.textContent = 'Shift: Destra';
+  }
+};
+
+onkeydown = (e) => mk(e.code, true);
+onkeyup = (e) => mk(e.code, false);
+
+setInterval(() => {
+  if (ws.readyState === WebSocket.OPEN && !dead) {
+    ws.send(JSON.stringify({ type: 'input', ...keys }));
+  }
+}, 33);
+
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'state') {
+    st = m;
+    const me = (m.players || []).find((p) => p.alive && (myId ? p.id === myId : p.name === (nm.value.trim() || 'Giocatore')));
+    if (me) {
+      myId = me.id;
+      sp.textContent = 'Monete: ' + me.score;
+      sf.textContent = 'Fantasmi: ' + me.ghostsEaten;
+      if (me.lastShift) {
+        ssh.textContent = 'Shift: ' + (me.lastShift === 'left' ? 'Sinistra' : 'Destra');
+      }
+    }
+    sst.innerHTML = m.vulnerable
+      ? '<b style="color:#00e5ff">FANTASMI VULNERABILI!</b>'
+      : '<span style="color:#39ff14">Fantasmi elettrici</span>';
+  } else if (m.type === 'gameover') {
+    dead = true;
+    fs.textContent = 'Punti: ' + (m.score || 0) + ' | Fantasmi: ' + (m.ghostsEaten || 0);
+    over.classList.remove('hidden');
+  }
+};
+
+function drawRoundedFence(cell) {
+  const x = 6 * cell;
+  const y = 8 * cell;
+  const w = 38 * cell;
+  const h = 34 * cell;
+  const rad = 8 * cell;
+
+  ctx.save();
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, rad);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#c026d3';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(x, 21 * cell);
+  ctx.lineTo(x, 29 * cell);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#4ade80';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(x + w, 21 * cell);
+  ctx.lineTo(x + w, 29 * cell);
+  ctx.stroke();
+
+  ctx.fillStyle = '#c026d3';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('ENTRANCE', x - 62, 255);
+
+  ctx.fillStyle = '#4ade80';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('EXIT', x + w + 10, 255);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, 600, 600);
+  if (st && st.grid) {
+    const cell = st.cell || 12;
+    const n = st.gridSize || 50;
+
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.06)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= n; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * cell, 0);
+      ctx.lineTo(i * cell, n * cell);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, i * cell);
+      ctx.lineTo(n * cell, i * cell);
+      ctx.stroke();
+    }
+
+    drawRoundedFence(cell);
+
+    for (const o of (st.coins || [])) {
+      if (!o.active) continue;
+      ctx.fillStyle = '#ffe600';
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (st.triangle) {
+      const t = st.triangle;
+      ctx.strokeStyle = '#ffe600';
+      ctx.fillStyle = 'rgba(255, 230, 0, 0.28)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(t.x, t.y - 12);
+      ctx.lineTo(t.x - 11, t.y + 9);
+      ctx.lineTo(t.x + 11, t.y + 9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    const bl = Math.floor((st.tick || 0) / 5) % 2 === 0;
+    for (const g of (st.ghosts || [])) {
+      if (!g.alive) continue;
+      ctx.fillStyle = st.vulnerable ? (bl ? '#00e5ff' : '#ffffff') : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const p of (st.players || [])) {
+      if (!p.alive) continue;
+      ctx.fillStyle = p.color || '#ffe600';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.name, p.x, p.y - 13);
+      ctx.textAlign = 'left';
+    }
+  }
+  requestAnimationFrame(draw);
+}
+
+draw();
+</script>
+</body>
+</html>
