@@ -1,184 +1,407 @@
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const { WebSocketServer } = require('ws');
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const { WebSocketServer } = require("ws");
 
+const PORT = process.env.PORT || 3000;
 const GRID_SIZE = 50;
-const CELL = 12;
-const PORT = 3000;
-const COLORS = { giallo: '#ffe600', blu: '#00e5ff', rosso: '#ff1e8a' };
+const TEAMS = ["Gialla", "Blu", "Rossa"];
+const TEAM_COLORS = {
+  Gialla: "#facc15",
+  Blu: "#3b82f6",
+  Rossa: "#ef4444"
+};
+const RESPAWN_SECONDS = 5;
+const POWER_SECONDS = 8;
 
-function buildGrid() {
-  const g = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill('.'));
-  const minX = 6, maxX = 43, minY = 8, maxY = 41, r = 8;
-  const cs = [[minX + r, minY + r], [maxX - r, minY + r], [minX + r, maxY - r], [maxX - r, maxY - r]];
-  for (let y = minY; y <= maxY; y++) {
-    for (let x = minX; x <= maxX; x++) {
-      const inLeft = x < minX + r, inRight = x > maxX - r;
-      const inTop = y < minY + r, inBot = y > maxY - r;
-      let onArc = false;
-      for (const [cx, cy] of cs) {
-        if ((inLeft || inRight) && (inTop || inBot)) {
-          const d = Math.hypot(x - cx, y - cy);
-          if (d >= r - 0.8 && d <= r + 0.65) onArc = true;
-        }
-      }
-      const straightH = (!inLeft && !inRight) && (y === minY || y === maxY);
-      const straightV = (!inTop && !inBot) && (x === minX || x === maxX);
-      if (onArc || straightH || straightV) g[y][x] = '#';
-    }
-  }
-  for (let y = 21; y <= 28; y++) {
-    g[y][minX] = 'P';
-    g[y][maxX] = 'E';
-  }
-  return g;
-}
-
-const grid = buildGrid();
-function walkable(x, y) {
-  if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return true;
-  return grid[y][x] !== '#';
-}
-function rnd() {
-  for (let i = 0; i < 300; i++) {
-    const gx = 9 + Math.floor(Math.random() * 32);
-    const gy = 11 + Math.floor(Math.random() * 28);
-    if (grid[gy][gx] === '.') return { gx, gy };
-  }
-  return { gx: 25, gy: 25 };
-}
-
-let coins = [], triangle = null, vuln = 0, tick = 0, nextId = 1;
-function spawnCoins() {
-  coins = [];
-  for (let gy = 11; gy <= 38; gy += 4) {
-    for (let gx = 9; gx <= 40; gx += 4) {
-      if (grid[gy][gx] === '.') {
-        coins.push({ id: gx + '_' + gy, gx, gy, x: gx * CELL + CELL / 2, y: gy * CELL + CELL / 2, active: true });
-      }
-    }
-  }
-  triangle = null;
-}
-
-const ghosts = [1, 2, 3, 4].map((id, i) => ({
-  id, gx: i % 2 ? 31 : 18, gy: i < 2 ? 16 : 33,
-  x: (i % 2 ? 31 : 18) * CELL + CELL / 2, y: (i < 2 ? 16 : 33) * CELL + CELL / 2,
-  dir: { x: i % 2 ? -1 : 1, y: 0 }, alive: true, rt: 0
-}));
-spawnCoins();
-
-const players = new Map();
 const server = http.createServer((req, res) => {
-  if (req.url === '/' || req.url.startsWith('/?')) {
-    fs.readFile(path.join(__dirname, 'index.html'), (e, d) => {
-      if (e) { res.writeHead(500); res.end('Errore'); return; }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(d);
+  const cleanUrl = (req.url || "/").split("?")[0];
+  if (cleanUrl === "/" || cleanUrl === "/index.html") {
+    const htmlPath = path.join(__dirname, "index.html");
+    fs.readFile(htmlPath, "utf8", (err, content) => {
+      if (err) {
+        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Errore nel caricamento di index.html");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(content);
     });
     return;
   }
-  res.writeHead(404); res.end('Not found');
+  res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+  res.end("Non trovato");
 });
 
 const wss = new WebSocketServer({ server });
-wss.on('connection', (ws) => {
-  const id = nextId++, sp = rnd();
-  const p = {
-    id, name: 'Giocatore ' + id, team: 'giallo', color: COLORS.giallo,
-    gx: sp.gx, gy: sp.gy, x: sp.gx * CELL + CELL / 2, y: sp.gy * CELL + CELL / 2,
-    lastShift: null, score: 0, ghostsEaten: 0, alive: false,
-    input: { up: false, down: false, left: false, right: false }
-  };
-  players.set(ws, p);
-  ws.on('message', (raw) => {
-    let m; try { m = JSON.parse(raw.toString()); } catch { return; }
-    if (m.type === 'join') {
-      const pos = rnd();
-      p.name = String(m.name || 'Giocatore').trim().slice(0, 16) || 'Giocatore';
-      p.team = COLORS[m.team] ? m.team : 'giallo';
-      p.color = COLORS[p.team];
-      p.gx = pos.gx; p.gy = pos.gy; p.x = pos.gx * CELL + CELL / 2; p.y = pos.gy * CELL + CELL / 2;
-      p.lastShift = null; p.score = 0; p.ghostsEaten = 0; p.alive = true;
-    } else if (m.type === 'input' && p.alive) {
-      p.input = { up: !!m.up, down: !!m.down, left: !!m.left, right: !!m.right };
-    }
-  });
-  ws.on('close', () => players.delete(ws));
-});
 
-function moveEnt(ent, dx, dy, spd) {
-  let nx = ent.gx + dx * spd, ny = ent.gy + dy * spd, sh = null;
-  if (nx >= GRID_SIZE) { nx = 0; sh = 'right'; }
-  else if (nx < 0) { nx = GRID_SIZE - 1; sh = 'left'; }
-  if (ny >= GRID_SIZE) { ny = 0; sh = sh || 'right'; }
-  else if (ny < 0) { ny = GRID_SIZE - 1; sh = sh || 'left'; }
-  const cx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(nx)));
-  const cy = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(ny)));
-  if (walkable(cx, cy)) {
-    const cell = grid[cy][cx];
-    if (cell === 'E' && dx > 0) { ent.gx = 7; ent.gy = cy; ent.lastShift = 'right'; }
-    else if (cell === 'P' && dx < 0) { ent.gx = GRID_SIZE - 8; ent.gy = cy; ent.lastShift = 'left'; }
-    else { ent.gx = nx; ent.gy = ny; if (sh) ent.lastShift = sh; }
-    ent.x = ent.gx * CELL + CELL / 2; ent.y = ent.gy * CELL + CELL / 2;
+let nextPlayerId = 1;
+let nextGhostId = 1;
+
+const players = new Map();
+const ghosts = [];
+const coins = [];
+const triangles = [];
+
+function randomFreeCell(avoidSet = new Set()) {
+  for (let i = 0; i < 300; i++) {
+    const x = Math.floor(Math.random() * GRID_SIZE);
+    const y = Math.floor(Math.random() * GRID_SIZE);
+    const key = `${x},${y}`;
+    if (!avoidSet.has(key)) {
+      return { x, y };
+    }
+  }
+  return {
+    x: Math.floor(Math.random() * GRID_SIZE),
+    y: Math.floor(Math.random() * GRID_SIZE)
+  };
+}
+
+function occupiedKeys() {
+  const set = new Set();
+  for (const p of players.values()) {
+    if (p.alive) set.add(`${p.x},${p.y}`);
+  }
+  for (const g of ghosts) {
+    set.add(`${g.x},${g.y}`);
+  }
+  for (const c of coins) {
+    set.add(`${c.x},${c.y}`);
+  }
+  for (const t of triangles) {
+    set.add(`${t.x},${t.y}`);
+  }
+  return set;
+}
+
+function spawnGhost() {
+  const pos = randomFreeCell(occupiedKeys());
+  ghosts.push({
+    id: nextGhostId++,
+    x: pos.x,
+    y: pos.y,
+    dir: { x: 0, y: 0 },
+    moveCooldown: 0
+  });
+}
+
+function spawnCoin() {
+  const pos = randomFreeCell(occupiedKeys());
+  coins.push({
+    id: Math.random().toString(36).slice(2, 9),
+    x: pos.x,
+    y: pos.y
+  });
+}
+
+function spawnTriangle() {
+  const pos = randomFreeCell(occupiedKeys());
+  triangles.push({
+    id: Math.random().toString(36).slice(2, 9),
+    x: pos.x,
+    y: pos.y
+  });
+}
+
+function initWorld() {
+  ghosts.length = 0;
+  coins.length = 0;
+  triangles.length = 0;
+  for (let i = 0; i < 4; i++) spawnGhost();
+  for (let i = 0; i < 12; i++) spawnCoin();
+  for (let i = 0; i < 3; i++) spawnTriangle();
+}
+
+function getTeamCounts() {
+  const counts = { Gialla: 0, Blu: 0, Rossa: 0 };
+  for (const p of players.values()) {
+    if (counts[p.team] !== undefined) {
+      counts[p.team]++;
+    }
+  }
+  return counts;
+}
+
+function getLobbyList() {
+  const list = [];
+  for (const p of players.values()) {
+    list.push({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      color: TEAM_COLORS[p.team],
+      confirmed: p.confirmed,
+      alive: p.alive,
+      powered: p.powerUntil > Date.now(),
+      score: p.score
+    });
+  }
+  return list;
+}
+
+function sendEvent(player, text) {
+  if (!player || !player.ws || player.ws.readyState !== 1) return;
+  player.ws.send(JSON.stringify({ type: "event", text }));
+}
+
+function broadcastEvent(text) {
+  const msg = JSON.stringify({ type: "event", text });
+  for (const p of players.values()) {
+    if (p.ws && p.ws.readyState === 1) {
+      p.ws.send(msg);
+    }
   }
 }
 
-setInterval(() => {
-  tick++;
-  if (vuln > 0) vuln--;
-  const alive = Array.from(players.entries()).filter(([, p]) => p.alive);
-  for (const [, p] of alive) {
-    let dx = 0, dy = 0;
-    if (p.input.left) dx -= 1; if (p.input.right) dx += 1;
-    if (p.input.up) dy -= 1; if (p.input.down) dy += 1;
-    if (dx || dy) { const l = Math.hypot(dx, dy); moveEnt(p, dx / l, dy / l, 0.45); }
-    for (const c of coins) {
-      if (c.active && Math.hypot(p.gx - c.gx, p.gy - c.gy) < 1.1) { c.active = false; p.score += 10; }
-    }
-    if (triangle && Math.hypot(p.gx - triangle.gx, p.gy - triangle.gy) < 1.4) {
-      triangle = null; vuln = 360; p.score += 50; spawnCoins();
+function killPlayer(target, reasonText) {
+  if (!target || !target.alive) return;
+  target.alive = false;
+  target.powerUntil = 0;
+  target.respawnAt = Date.now() + RESPAWN_SECONDS * 1000;
+  sendEvent(target, reasonText);
+}
+
+function revivePlayer(target) {
+  const pos = randomFreeCell(occupiedKeys());
+  target.x = pos.x;
+  target.y = pos.y;
+  target.alive = true;
+  target.respawnAt = 0;
+  target.powerUntil = 0;
+  sendEvent(target, "Sei tornato in gioco nella stanza!");
+}
+
+function broadcastState() {
+  const now = Date.now();
+  const payload = {
+    type: "state",
+    room: "Stanza Unica",
+    gridSize: GRID_SIZE,
+    teams: TEAMS,
+    teamColors: TEAM_COLORS,
+    teamCounts: getTeamCounts(),
+    lobby: getLobbyList(),
+    players: Array.from(players.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      color: TEAM_COLORS[p.team],
+      x: p.x,
+      y: p.y,
+      alive: p.alive,
+      confirmed: p.confirmed,
+      powered: p.powerUntil > now,
+      powerLeft: p.powerUntil > now ? Math.ceil((p.powerUntil - now) / 1000) : 0,
+      respawnLeft: !p.alive && p.respawnAt > now ? Math.ceil((p.respawnAt - now) / 1000) : 0,
+      score: p.score,
+      helpedCount: p.helpedCount
+    })),
+    ghosts: ghosts.map((g) => ({ id: g.id, x: g.x, y: g.y })),
+    coins,
+    triangles
+  };
+
+  const encoded = JSON.stringify(payload);
+  for (const p of players.values()) {
+    if (p.ws && p.ws.readyState === 1) {
+      p.ws.send(encoded);
     }
   }
-  if (!coins.some(c => c.active) && !triangle && alive.length > 0) {
-    const pos = rnd();
-    triangle = { gx: pos.gx, gy: pos.gy, x: pos.gx * CELL + CELL / 2, y: pos.gy * CELL + CELL / 2 };
+}
+
+function stepSimulation() {
+  const now = Date.now();
+
+  for (const p of players.values()) {
+    if (!p.alive && p.respawnAt > 0 && now >= p.respawnAt) {
+      revivePlayer(p);
+    }
   }
-  const v = vuln > 0;
-  for (const g of ghosts) {
-    if (!g.alive) {
-      if (--g.rt <= 0) { const pos = rnd(); g.gx = pos.gx; g.gy = pos.gy; g.x = pos.gx * CELL + CELL / 2; g.y = pos.gy * CELL + CELL / 2; g.alive = true; }
-      continue;
+
+  for (const p of players.values()) {
+    if (!p.alive || !p.confirmed) continue;
+    if (p.dir.x === 0 && p.dir.y === 0) continue;
+
+    const nx = Math.max(0, Math.min(GRID_SIZE - 1, p.x + p.dir.x));
+    const ny = Math.max(0, Math.min(GRID_SIZE - 1, p.y + p.dir.y));
+    p.x = nx;
+    p.y = ny;
+
+    const coinIdx = coins.findIndex((c) => c.x === p.x && c.y === p.y);
+    if (coinIdx !== -1) {
+      coins.splice(coinIdx, 1);
+      p.score += 10;
+      spawnGhost();
+      spawnCoin();
+      broadcastEvent(`${p.name} (${p.team}) ha preso una moneta: è apparso un nuovo fantasma!`);
     }
-    let tgt = null, bd = 1e9;
-    for (const [, p] of alive) {
-      const d = Math.hypot(p.gx - g.gx, p.gy - g.gy);
-      if (d < bd) { bd = d; tgt = p; }
+
+    const triIdx = triangles.findIndex((t) => t.x === p.x && t.y === p.y);
+    if (triIdx !== -1) {
+      triangles.splice(triIdx, 1);
+      p.powerUntil = now + POWER_SECONDS * 1000;
+      p.score += 25;
+      spawnTriangle();
+      sendEvent(p, `Hai preso il triangolo! Per ${POWER_SECONDS}s puoi mangiare i giocatori avversari.`);
     }
-    let gdx = g.dir.x, gdy = g.dir.y;
-    if (tgt) {
-      const vx = tgt.gx - g.gx, vy = tgt.gy - g.gy, dist = Math.hypot(vx, vy) || 1;
-      gdx = v ? -vx / dist : vx / dist; gdy = v ? -vy / dist : vy / dist;
+
+    for (const mate of players.values()) {
+      if (mate.id === p.id || !mate.alive || !mate.confirmed) continue;
+      if (mate.team === p.team && mate.x === p.x && mate.y === p.y) {
+        if (now - p.lastHelpAt > 2500) {
+          p.lastHelpAt = now;
+          p.helpedCount += 1;
+          p.score += 5;
+          if (mate.powerUntil > 0 && mate.powerUntil > p.powerUntil) {
+            p.powerUntil = Math.max(p.powerUntil, now + 4000);
+          }
+          sendEvent(p, `Hai aiutato il compagno ${mate.name} della squadra ${p.team}!`);
+          sendEvent(mate, `Il compagno ${p.name} della squadra ${p.team} ti ha aiutato!`);
+        }
+      }
     }
-    moveEnt(g, gdx, gdy, v ? 0.22 : 0.30);
-    g.dir = { x: gdx, y: gdy };
-    for (const [ws, p] of alive) {
-      if (!p.alive) continue;
-      if (Math.hypot(p.gx - g.gx, p.gy - g.gy) < 1.15) {
-        if (v) { g.alive = false; g.rt = 150; p.ghostsEaten++; p.score += 100; }
-        else { p.alive = false; if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'gameover', score: p.score, ghostsEaten: p.ghostsEaten })); }
+
+    for (const other of players.values()) {
+      if (other.id === p.id || !other.alive || !other.confirmed) continue;
+      if (other.team !== p.team && other.x === p.x && other.y === p.y) {
+        const pPowered = p.powerUntil > now;
+        const otherPowered = other.powerUntil > now;
+
+        if (pPowered && !otherPowered) {
+          p.score += 50;
+          killPlayer(other, `Sei stato mangiato da ${p.name} (${p.team})! Rientrerai tra ${RESPAWN_SECONDS}s.`);
+          sendEvent(p, `Hai mangiato l'avversario ${other.name} (${other.team})!`);
+        } else if (otherPowered && !pPowered) {
+          other.score += 50;
+          killPlayer(p, `Hai provato a sfidare ${other.name} (${other.team}) senza triangolo! Rientrerai tra ${RESPAWN_SECONDS}s.`);
+          sendEvent(other, `Hai mangiato l'avversario ${p.name} (${p.team})!`);
+        } else if (pPowered && otherPowered) {
+          p.powerUntil = 0;
+          other.powerUntil = 0;
+          p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
+          p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
+        } else {
+          p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
+          p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
+          sendEvent(p, "Prendi prima un triangolo per poter mangiare i giocatori avversari!");
+        }
       }
     }
   }
-  const payload = JSON.stringify({
-    type: 'state', tick, gridSize: GRID_SIZE, cell: CELL, grid, coins, triangle, vulnerable: v, ghosts,
-    players: Array.from(players.values()).map(p => ({
-      id: p.id, name: p.name, team: p.team, color: p.color, x: p.x, y: p.y,
-      lastShift: p.lastShift, score: p.score, ghostsEaten: p.ghostsEaten, alive: p.alive
-    }))
-  });
-  for (const [ws] of players.entries()) if (ws.readyState === ws.OPEN) ws.send(payload);
-}, 33);
 
-server.listen(PORT, () => console.log('Server avviato su http://localhost:' + PORT));
+  const dirs = [
+    { x: 1, y: 0 },
+    { x: -1, y: 0 },
+    { x: 0, y: 1 },
+    { x: 0, y: -1 }
+  ];
+
+  for (const g of ghosts) {
+    g.moveCooldown = (g.moveCooldown + 1) % 2;
+    if (g.moveCooldown !== 0) continue;
+
+    if (Math.random() < 0.35 || (g.dir.x === 0 && g.dir.y === 0)) {
+      g.dir = dirs[Math.floor(Math.random() * dirs.length)];
+    }
+
+    const gx = Math.max(0, Math.min(GRID_SIZE - 1, g.x + g.dir.x));
+    const gy = Math.max(0, Math.min(GRID_SIZE - 1, g.y + g.dir.y));
+    g.x = gx;
+    g.y = gy;
+
+    for (const p of players.values()) {
+      if (!p.alive || !p.confirmed) continue;
+      if (p.x === g.x && p.y === g.y) {
+        killPlayer(p, `Sei stato mangiato da un fantasma! Il gioco continua e rientrerai tra ${RESPAWN_SECONDS}s.`);
+      }
+    }
+  }
+
+  broadcastState();
+}
+
+initWorld();
+
+wss.on("connection", (ws) => {
+  const id = nextPlayerId++;
+  const startPos = randomFreeCell(occupiedKeys());
+  const defaultTeam = TEAMS[(id - 1) % TEAMS.length];
+
+  const player = {
+    id,
+    ws,
+    name: `Giocatore_${id}`,
+    team: defaultTeam,
+    confirmed: false,
+    alive: true,
+    x: startPos.x,
+    y: startPos.y,
+    dir: { x: 0, y: 0 },
+    score: 0,
+    helpedCount: 0,
+    powerUntil: 0,
+    respawnAt: 0,
+    lastHelpAt: 0
+  };
+
+  players.set(id, player);
+  ws.send(JSON.stringify({ type: "welcome", playerId: id, gameName: "Mangia_Fantasmi" }));
+  broadcastEvent(`${player.name} è entrato nella stanza (squadra ${player.team}).`);
+  broadcastState();
+
+  ws.on("message", (raw) => {
+    let data;
+    try {
+      data = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+
+    if (data.type === "setName" && typeof data.name === "string") {
+      const clean = data.name.trim().slice(0, 18);
+      if (clean.length > 0) {
+        player.name = clean;
+        broadcastState();
+      }
+    } else if (data.type === "setTeam" && TEAMS.includes(data.team)) {
+      player.team = data.team;
+      broadcastEvent(`${player.name} ha scelto la squadra ${player.team}.`);
+      broadcastState();
+    } else if (data.type === "confirmPresence") {
+      player.confirmed = true;
+      player.alive = true;
+      player.respawnAt = 0;
+      const pos = randomFreeCell(occupiedKeys());
+      player.x = pos.x;
+      player.y = pos.y;
+      broadcastEvent(`${player.name} (${player.team}) ha confermato la presenza ed è attivo nella stanza.`);
+      broadcastState();
+    } else if (data.type === "move" && typeof data.dx === "number" && typeof data.dy === "number") {
+      const dx = data.dx > 0 ? 1 : data.dx < 0 ? -1 : 0;
+      const dy = data.dy > 0 ? 1 : data.dy < 0 ? -1 : 0;
+      if (dx !== 0 && dy !== 0) {
+        if (Math.abs(data.dx) >= Math.abs(data.dy)) {
+          player.dir = { x: dx, y: 0 };
+        } else {
+          player.dir = { x: 0, y: dy };
+        }
+      } else {
+        player.dir = { x: dx, y: dy };
+      }
+    }
+  });
+
+  ws.on("close", () => {
+    const leavingName = player.name;
+    players.delete(id);
+    broadcastEvent(`${leavingName} ha lasciato la stanza.`);
+    broadcastState();
+  });
+});
+
+setInterval(stepSimulation, 180);
+
+server.listen(PORT, () => {
+  console.log(`Mangia_Fantasmi in ascolto sulla porta ${PORT}`);
+});
