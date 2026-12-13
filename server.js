@@ -13,6 +13,7 @@ const TEAM_COLORS = {
 };
 const RESPAWN_SECONDS = 5;
 const POWER_SECONDS = 8;
+const MIN_PLAYERS_TO_START = 2;
 
 const server = http.createServer((req, res) => {
   const cleanUrl = (req.url || "/").split("?")[0];
@@ -37,6 +38,7 @@ const wss = new WebSocketServer({ server });
 
 let nextPlayerId = 1;
 let nextGhostId = 1;
+let sessionStarted = false;
 
 const players = new Map();
 const ghosts = [];
@@ -108,9 +110,43 @@ function initWorld() {
   ghosts.length = 0;
   coins.length = 0;
   triangles.length = 0;
+  nextGhostId = 1;
   for (let i = 0; i < 4; i++) spawnGhost();
   for (let i = 0; i < 12; i++) spawnCoin();
   for (let i = 0; i < 3; i++) spawnTriangle();
+}
+
+function startSessionForAll() {
+  sessionStarted = true;
+  initWorld();
+  const used = new Set();
+  for (const p of players.values()) {
+    const pos = randomFreeCell(used);
+    used.add(`${pos.x},${pos.y}`);
+    p.x = pos.x;
+    p.y = pos.y;
+    p.dir = { x: 0, y: 0 };
+    p.alive = true;
+    p.respawnAt = 0;
+    p.powerUntil = 0;
+    p.score = 0;
+    p.helpedCount = 0;
+  }
+  broadcastEvent("Tutti i giocatori sono pronti: la sessione è iniziata!");
+}
+
+function checkSessionReadiness() {
+  if (players.size < MIN_PLAYERS_TO_START) {
+    sessionStarted = false;
+    return;
+  }
+  const allConfirmed = Array.from(players.values()).every((p) => p.confirmed);
+  if (allConfirmed && !sessionStarted) {
+    startSessionForAll();
+  } else if (!allConfirmed && sessionStarted) {
+    sessionStarted = false;
+    broadcastEvent("Nuovo giocatore in attesa di conferma: si resta in lista finché tutti confermano.");
+  }
 }
 
 function getTeamCounts() {
@@ -169,14 +205,21 @@ function revivePlayer(target) {
   target.alive = true;
   target.respawnAt = 0;
   target.powerUntil = 0;
-  sendEvent(target, "Sei tornato in gioco nella stanza!");
+  sendEvent(target, "Sei tornato in gioco!");
 }
 
 function broadcastState() {
   const now = Date.now();
+  const totalPlayers = players.size;
+  const confirmedCount = Array.from(players.values()).filter((p) => p.confirmed).length;
+  const activeSession = totalPlayers >= MIN_PLAYERS_TO_START && confirmedCount === totalPlayers && sessionStarted;
+
   const payload = {
     type: "state",
     room: "Stanza Unica",
+    sessionStarted: activeSession,
+    totalPlayers,
+    confirmedCount,
     gridSize: GRID_SIZE,
     teams: TEAMS,
     teamColors: TEAM_COLORS,
@@ -212,6 +255,11 @@ function broadcastState() {
 
 function stepSimulation() {
   const now = Date.now();
+
+  if (!sessionStarted) {
+    broadcastState();
+    return;
+  }
 
   for (const p of players.values()) {
     if (!p.alive && p.respawnAt > 0 && now >= p.respawnAt) {
@@ -284,7 +332,7 @@ function stepSimulation() {
         } else {
           p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
           p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
-          sendEvent(p, "Prendi prima un triangolo per poter mangiare i giocatori avversari!");
+          sendEvent(p, "Devi mangiare prima un triangolo per poter mangiare i giocatori avversari!");
         }
       }
     }
@@ -313,7 +361,7 @@ function stepSimulation() {
     for (const p of players.values()) {
       if (!p.alive || !p.confirmed) continue;
       if (p.x === g.x && p.y === g.y) {
-        killPlayer(p, `Sei stato mangiato da un fantasma! Il gioco continua e rientrerai tra ${RESPAWN_SECONDS}s.`);
+        killPlayer(p, `Sei stato mangiato da un fantasma! Rientrerai tra ${RESPAWN_SECONDS}s.`);
       }
     }
   }
@@ -346,8 +394,10 @@ wss.on("connection", (ws) => {
   };
 
   players.set(id, player);
+  checkSessionReadiness();
+
   ws.send(JSON.stringify({ type: "welcome", playerId: id, gameName: "Mangia_Fantasmi" }));
-  broadcastEvent(`${player.name} è entrato nella stanza (squadra ${player.team}).`);
+  broadcastEvent(`${player.name} è entrato nella lista (squadra ${player.team}).`);
   broadcastState();
 
   ws.on("message", (raw) => {
@@ -370,14 +420,12 @@ wss.on("connection", (ws) => {
       broadcastState();
     } else if (data.type === "confirmPresence") {
       player.confirmed = true;
-      player.alive = true;
-      player.respawnAt = 0;
-      const pos = randomFreeCell(occupiedKeys());
-      player.x = pos.x;
-      player.y = pos.y;
-      broadcastEvent(`${player.name} (${player.team}) ha confermato la presenza ed è attivo nella stanza.`);
+      player.dir = { x: 0, y: 0 };
+      broadcastEvent(`${player.name} (${player.team}) ha confermato la propria presenza.`);
+      checkSessionReadiness();
       broadcastState();
     } else if (data.type === "move" && typeof data.dx === "number" && typeof data.dy === "number") {
+      if (!sessionStarted) return;
       const dx = data.dx > 0 ? 1 : data.dx < 0 ? -1 : 0;
       const dy = data.dy > 0 ? 1 : data.dy < 0 ? -1 : 0;
       if (dx !== 0 && dy !== 0) {
@@ -396,6 +444,7 @@ wss.on("connection", (ws) => {
     const leavingName = player.name;
     players.delete(id);
     broadcastEvent(`${leavingName} ha lasciato la stanza.`);
+    checkSessionReadiness();
     broadcastState();
   });
 });
