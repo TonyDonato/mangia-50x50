@@ -170,15 +170,27 @@
 
     saveNameBtn.addEventListener("click", () => {
       const n = nameInput.value.trim();
-      if (n && ws.readyState === 1) ws.send(JSON.stringify({ type: "setName", name: n }));
+      if (n && ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: "setName", name: n }));
+        nameInput.blur();
+      }
     });
     for (const [t, btn] of Object.entries(teamButtons)) {
-      btn.addEventListener("click", () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "setTeam", team: t })); });
+      btn.addEventListener("click", () => {
+        if (ws.readyState === 1) ws.send(JSON.stringify({ type: "setTeam", team: t }));
+        btn.blur();
+      });
     }
-    confirmBtn.addEventListener("click", () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "confirmPresence" })); });
+    confirmBtn.addEventListener("click", () => {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "confirmPresence" }));
+      confirmBtn.blur();
+    });
 
     window.addEventListener("keydown", (e) => {
       if (document.activeElement === nameInput) return;
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) {
+        e.preventDefault();
+      }
       if (e.key === "ArrowUp" || e.key === "w" || e.key === "W") sendMove(0, -1);
       else if (e.key === "ArrowDown" || e.key === "s" || e.key === "S") sendMove(0, 1);
       else if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") sendMove(-1, 0);
@@ -210,37 +222,12 @@
       joystick.addEventListener("touchcancel", resetStick);
     }
 
-    function drawArrow(x, y, angle, strokeColor, fillColor) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(angle);
-      ctx.beginPath();
-      ctx.moveTo(-24, -8);
-      ctx.lineTo(6, -8);
-      ctx.lineTo(6, -16);
-      ctx.lineTo(24, 0);
-      ctx.lineTo(6, 16);
-      ctx.lineTo(6, 8);
-      ctx.lineTo(-24, 8);
-      ctx.closePath();
-      if (fillColor) { ctx.fillStyle = fillColor; ctx.fill(); }
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
     function drawSchemaArena() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      const ax = 155, ay = 75, aw = 370, ah = 310, r = 56;
-
-      drawArrow(110, 230, 0, "#eab308", null);
-      drawArrow(340, 36, Math.PI, "#111827", null);
-      drawArrow(582, 125, -Math.PI / 2, "#111827", null);
-      drawArrow(582, 235, 0, "#16a34a", null);
+      const ax = 155, ay = 55, aw = 370, ah = 310, r = 56;
 
       ctx.beginPath();
       ctx.roundRect(ax, ay, aw, ah, r);
@@ -270,35 +257,35 @@
       ctx.fillText("EXIT", ax + aw - 34, ay + 148);
 
       ctx.beginPath();
-      ctx.moveTo(255, 108);
-      ctx.lineTo(212, 168);
-      ctx.lineTo(298, 168);
+      ctx.moveTo(255, 88);
+      ctx.lineTo(212, 148);
+      ctx.lineTo(298, 148);
       ctx.closePath();
       ctx.strokeStyle = "#facc15";
       ctx.lineWidth = 3.5;
       ctx.stroke();
 
-      ctx.beginPath(); ctx.arc(208, 235, 19, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(208, 215, 19, 0, Math.PI * 2);
       ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 3.5; ctx.stroke();
 
-      ctx.beginPath(); ctx.arc(196, 296, 19, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(196, 276, 19, 0, Math.PI * 2);
       ctx.strokeStyle = "#2563eb"; ctx.lineWidth = 3.5; ctx.stroke();
 
-      ctx.beginPath(); ctx.arc(278, 212, 13, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(278, 192, 13, 0, Math.PI * 2);
       ctx.strokeStyle = "#facc15"; ctx.lineWidth = 3; ctx.stroke();
 
-      ctx.beginPath(); ctx.arc(345, 238, 19, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(345, 218, 19, 0, Math.PI * 2);
       ctx.strokeStyle = "#facc15"; ctx.lineWidth = 3.5; ctx.stroke();
 
       const dots = [
-        [185, 156, 5], [300, 186, 5], [235, 282, 5], [342, 326, 5],
-        [432, 240, 5], [412, 294, 5], [472, 314, 5], [472, 188, 5], [385, 128, 5]
+        [185, 136, 5], [300, 166, 5], [235, 262, 5], [342, 306, 5],
+        [432, 220, 5], [412, 274, 5], [472, 294, 5], [472, 168, 5], [385, 108, 5]
       ];
       ctx.fillStyle = "#facc15";
       for (const [dx, dy, rad] of dots) {
         ctx.beginPath(); ctx.arc(dx, dy, rad, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.beginPath(); ctx.roundRect(435, 122, 16, 10, 5); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(435, 102, 16, 10, 5); ctx.fill();
     }
 
     function buildPlayerRow(p, me) {
@@ -350,7 +337,7 @@
       drawSchemaArena();
 
       const size = gameState.gridSize || 50;
-      const ax = 155, ay = 75, aw = 370, ah = 310;
+      const ax = 155, ay = 55, aw = 370, ah = 310;
       const mapX = (gx) => ax + ((gx + 0.5) / size) * aw;
       const mapY = (gy) => ay + ((gy + 0.5) / size) * ah;
 
