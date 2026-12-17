@@ -39,6 +39,7 @@ const wss = new WebSocketServer({ server });
 let nextPlayerId = 1;
 let nextGhostId = 1;
 let sessionStarted = false;
+let triangleSpawned = false;
 
 const players = new Map();
 const ghosts = [];
@@ -87,9 +88,10 @@ function initWorld() {
   coins.length = 0;
   triangles.length = 0;
   nextGhostId = 1;
+  triangleSpawned = false;
   for (let i = 0; i < 4; i++) spawnGhost();
   for (let i = 0; i < 12; i++) spawnCoin();
-  for (let i = 0; i < 3; i++) spawnTriangle();
+  // I triangoli NON compaiono all'inizio: comparirà un triangolo giallo quando tutte le monete saranno mangiate
 }
 
 function isSessionReady() {
@@ -177,6 +179,13 @@ function revivePlayer(target) {
   sendEvent(target, "Sei tornato in gioco!");
 }
 
+function anyPlayerPowered(now) {
+  for (const p of players.values()) {
+    if (p.alive && p.confirmed && p.powerUntil > now) return true;
+  }
+  return false;
+}
+
 function movePlayerOneStep(p, now) {
   let nx = p.x + p.dir.x;
   let ny = Math.max(0, Math.min(GRID_SIZE - 1, p.y + p.dir.y));
@@ -200,22 +209,39 @@ function movePlayerOneStep(p, now) {
   p.x = nx;
   p.y = ny;
 
+  // Moneta presa -> sparisce (NON ne ricompare un'altra) e nasce un nuovo fantasmino
   const coinIdx = coins.findIndex((c) => c.x === p.x && c.y === p.y);
   if (coinIdx !== -1) {
     coins.splice(coinIdx, 1);
     p.score += 10;
     spawnGhost();
-    spawnCoin();
-    broadcastEvent(`${p.name} (${p.team}) ha preso una moneta: è apparso un nuovo fantasma!`);
+    if (coins.length === 0 && !triangleSpawned) {
+      triangleSpawned = true;
+      spawnTriangle();
+      broadcastEvent(`${p.name} ha mangiato l'ultima moneta! È comparso il triangolo giallo!`);
+    } else {
+      broadcastEvent(`${p.name} (${p.team}) ha preso una moneta: è apparso un nuovo fantasmino! (Monete rimaste: ${coins.length})`);
+    }
   }
 
+  // Triangolo giallo preso -> potere di mangiare fantasmini e avversari
   const triIdx = triangles.findIndex((t) => t.x === p.x && t.y === p.y);
   if (triIdx !== -1) {
     triangles.splice(triIdx, 1);
     p.powerUntil = now + POWER_SECONDS * 1000;
     p.score += 25;
-    spawnTriangle();
-    sendEvent(p, `Hai preso il triangolo! Per ${POWER_SECONDS}s puoi mangiare i giocatori avversari.`);
+    broadcastEvent(`${p.name} ha preso il triangolo giallo! Per ${POWER_SECONDS}s può mangiare sia i fantasmini che gli avversari!`);
+  }
+
+  // Mangiare un fantasmino se il giocatore ha il potere del triangolo
+  if (p.powerUntil > now) {
+    for (let i = ghosts.length - 1; i >= 0; i--) {
+      if (ghosts[i].x === p.x && ghosts[i].y === p.y) {
+        ghosts.splice(i, 1);
+        p.score += 30;
+        sendEvent(p, "Hai mangiato un fantasmino! (+30 pt)");
+      }
+    }
   }
 
   for (const mate of players.values()) {
@@ -254,7 +280,7 @@ function movePlayerOneStep(p, now) {
       } else {
         p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
         p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
-        sendEvent(p, "Devi mangiare prima un triangolo per poter mangiare i giocatori avversari!");
+        sendEvent(p, "Devi mangiare prima il triangolo giallo per poter mangiare gli avversari!");
       }
     }
   }
@@ -275,6 +301,7 @@ function broadcastState() {
     teams: TEAMS,
     teamColors: TEAM_COLORS,
     teamCounts: getTeamCounts(),
+    ghostsVulnerable: anyPlayerPowered(now),
     lobby: getLobbyList(),
     players: Array.from(players.values()).map((p) => ({
       id: p.id,
@@ -318,7 +345,6 @@ function stepSimulation() {
     if (!p.alive || !p.confirmed) continue;
     if (p.dir.x === 0 && p.dir.y === 0) continue;
 
-    // Se Shift è premuto (sprint = true), fa 2 passi invece di 1
     const steps = p.sprint ? 2 : 1;
     for (let s = 0; s < steps; s++) {
       if (!p.alive) break;
@@ -326,9 +352,9 @@ function stepSimulation() {
     }
   }
 
-  // Fantasmi che seguono il giocatore vivo e confermato più vicino
   const activePlayers = Array.from(players.values()).filter((p) => p.alive && p.confirmed);
-  for (const g of ghosts) {
+  for (let i = ghosts.length - 1; i >= 0; i--) {
+    const g = ghosts[i];
     g.moveCooldown = (g.moveCooldown + 1) % 3;
     if (g.moveCooldown !== 0) continue;
 
@@ -357,7 +383,15 @@ function stepSimulation() {
     for (const p of activePlayers) {
       if (!p.alive) continue;
       if (p.x === g.x && p.y === g.y) {
-        killPlayer(p, `Sei stato mangiato da un fantasma! Rientrerai tra ${RESPAWN_SECONDS}s.`);
+        if (p.powerUntil > now) {
+          // Il giocatore ha il potere: mangia il fantasmino
+          ghosts.splice(i, 1);
+          p.score += 30;
+          sendEvent(p, "Hai mangiato un fantasmino! (+30 pt)");
+          break;
+        } else {
+          killPlayer(p, `Sei stato mangiato da un fantasma! Rientrerai tra ${RESPAWN_SECONDS}s.`);
+        }
       }
     }
   }

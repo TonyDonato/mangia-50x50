@@ -276,8 +276,8 @@
     <div class="legend">
       <span><strong>Frecce / WASD</strong>: Muovi</span>
       <span><strong>Shift</strong>: Scatto veloce</span>
-      <span><strong>Moneta (gialla)</strong>: +10 pt e aggiunge un fantasma</span>
-      <span><strong>Triangolo (ciano)</strong>: +25 pt e mangia avversari per 8s</span>
+      <span><strong>Moneta</strong>: +10 pt e aggiunge un fantasmino</span>
+      <span><strong>Triangolo giallo</strong> (a fine monete): +25 pt, mangia fantasmini e avversari</span>
       <span><strong>Compagno stesso colore</strong>: Collaborazione e aiuto (+5 pt)</span>
     </div>
   </div>
@@ -471,13 +471,13 @@
           }
           renderLobbyButtons();
 
-          playerStats.textContent = `Squadra: ${me.team} | Punti: ${me.score} | Aiuti: ${me.helpedCount} | Fantasmi: ${msg.ghosts.length}`;
+          playerStats.textContent = `Squadra: ${me.team} | Punti: ${me.score} | Aiuti: ${me.helpedCount} | Fantasmini: ${msg.ghosts.length}`;
           if (!msg.sessionStarted) {
             powerStatus.textContent = "Stato: In attesa avvio";
           } else if (!me.alive) {
             powerStatus.textContent = `Stato: Rientro tra ${me.respawnLeft}s`;
           } else if (me.powered) {
-            powerStatus.textContent = `Stato: Potere Triangolo (${me.powerLeft}s)`;
+            powerStatus.textContent = `Stato: Potere Triangolo Giallo (${me.powerLeft}s)`;
           } else {
             powerStatus.textContent = currentSprint ? "Stato: Scatto (Shift)" : "Stato: In gioco";
           }
@@ -545,11 +545,12 @@
         ctx.fill();
       }
 
+      // Triangolo giallo (compare solo dopo aver mangiato tutte le monete)
       for (const t of state.triangles) {
         const cx = (t.x + 0.5) * cell;
         const cy = (t.y + 0.5) * cell;
-        const r = Math.max(5, cell * 0.42);
-        ctx.fillStyle = "#22d3ee";
+        const r = Math.max(6, cell * 0.46);
+        ctx.fillStyle = "#facc15";
         ctx.beginPath();
         ctx.moveTo(cx, cy - r);
         ctx.lineTo(cx + r, cy + r);
@@ -558,13 +559,17 @@
         ctx.fill();
       }
 
+      // Fantasmini circolari con corona circolare: lampeggiano tra celeste e bianco quando c'è il potere
+      const blinkCyan = state.ghostsVulnerable && Math.floor(Date.now() / 160) % 2 === 0;
+      const ghostColor = blinkCyan ? "#38bdf8" : "#ffffff";
+
       for (const g of state.ghosts) {
         const cx = (g.x + 0.5) * cell;
         const cy = (g.y + 0.5) * cell;
         const outerR = Math.max(5, cell * 0.44);
         const innerR = Math.max(2, cell * 0.2);
 
-        ctx.fillStyle = "#ffffff";
+        ctx.fillStyle = ghostColor;
         ctx.beginPath();
         ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
         ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
@@ -598,13 +603,19 @@
       }
     }
 
+    // Ridiseegna continuamente mentre i fantasmini lampeggiano
+    setInterval(() => {
+      if (latestState) drawArena(latestState);
+    }, 140);
+
     renderLobbyButtons();
     drawArena({
       gridSize: 50,
       coins: [],
       triangles: [],
       ghosts: [],
-      players: []
+      players: [],
+      ghostsVulnerable: false
     });
   </script>
 </body>
