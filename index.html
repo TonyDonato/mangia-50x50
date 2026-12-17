@@ -16,7 +16,7 @@
       align-items: center;
       min-height: 100vh;
       padding: 14px;
-      gap: 14px;
+      gap: 16px;
     }
     h1 {
       margin: 0;
@@ -33,6 +33,13 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
+    }
+    .section-title {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: #cbd5e1;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
     }
     .row {
       display: flex;
@@ -103,11 +110,16 @@
       display: inline-block;
     }
     .arena-wrapper {
+      width: 100%;
+      max-width: 820px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 14px 16px;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 10px;
-      width: 100%;
     }
     .arena-stage {
       position: relative;
@@ -213,7 +225,13 @@
 <body>
   <h1>Mangia_Fantasmi</h1>
 
-  <div class="panel">
+  <!-- 1. PRIMA LA LISTA (LOBBY E GIOCATORI) -->
+  <div class="panel" id="listaPanel">
+    <div class="row">
+      <span class="section-title">1. Lista Giocatori</span>
+      <span id="statusBadge" class="badge">In attesa giocatori (0/2)</span>
+    </div>
+
     <div class="row">
       <div class="controls">
         <input id="nameInput" type="text" maxlength="18" placeholder="Il tuo nome..." />
@@ -226,17 +244,21 @@
       </div>
       <div class="controls">
         <button id="confirmBtn" type="button" class="confirm-btn">Conferma presenza</button>
-        <span id="statusBadge" class="badge">In attesa giocatori (0/2)</span>
       </div>
     </div>
 
     <div id="lobbyList" class="lobby-list"></div>
   </div>
 
-  <div class="arena-wrapper">
+  <!-- 2. POI LA MATRICE DEL GIOCO -->
+  <div class="arena-wrapper" id="matricePanel">
+    <div class="row" style="width: 100%; max-width: 720px;">
+      <span class="section-title">2. Matrice di Gioco (50x50)</span>
+      <div id="powerStatus" class="badge">Stato: In lobby</div>
+    </div>
+
     <div class="row" style="width: 100%; max-width: 720px;">
       <div id="playerStats" class="badge">Squadra: - | Punti: 0 | Aiuti: 0 | Fantasmi: 0</div>
-      <div id="powerStatus" class="badge">Stato: In lobby</div>
     </div>
 
     <div class="arena-stage">
@@ -493,7 +515,6 @@
       const cell = canvas.width / size;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Griglia sottile
       ctx.strokeStyle = "#1e293b";
       ctx.lineWidth = 1;
       for (let i = 0; i <= size; i++) {
@@ -509,14 +530,12 @@
         ctx.stroke();
       }
 
-      // Porte ENTRANCE (sinistra, y tra 10 e 28) ed EXIT (destra, y tra 14 e 35)
       ctx.fillStyle = "rgba(147, 51, 234, 0.55)";
       ctx.fillRect(0, 10 * cell, cell * 1.4, 19 * cell);
 
       ctx.fillStyle = "rgba(22, 163, 74, 0.55)";
       ctx.fillRect(canvas.width - cell * 1.4, 14 * cell, cell * 1.4, 22 * cell);
 
-      // Monete
       for (const c of state.coins) {
         const cx = (c.x + 0.5) * cell;
         const cy = (c.y + 0.5) * cell;
@@ -526,7 +545,6 @@
         ctx.fill();
       }
 
-      // Triangoli potere
       for (const t of state.triangles) {
         const cx = (t.x + 0.5) * cell;
         const cy = (t.y + 0.5) * cell;
@@ -540,7 +558,6 @@
         ctx.fill();
       }
 
-      // Fantasmi circolari con corona circolare bianca ("O" bianca)
       for (const g of state.ghosts) {
         const cx = (g.x + 0.5) * cell;
         const cy = (g.y + 0.5) * cell;
@@ -554,7 +571,6 @@
         ctx.fill();
       }
 
-      // Giocatori
       for (const p of state.players) {
         if (!p.alive || !p.confirmed) continue;
         const cx = (p.x + 0.5) * cell;
