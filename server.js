@@ -69,7 +69,7 @@ function occupiedKeys() {
 
 function spawnGhost() {
   const pos = randomFreeCell(occupiedKeys());
-  ghosts.push({ id: nextGhostId++, x: pos.x, y: pos.y, dir: { x: 0, y: 0 }, moveCooldown: 0 });
+  ghosts.push({ id: nextGhostId++, x: pos.x, y: pos.y, moveCooldown: 0 });
 }
 
 function spawnCoin() {
@@ -106,6 +106,7 @@ function startSessionForAll() {
     p.x = pos.x;
     p.y = pos.y;
     p.dir = { x: 0, y: 0 };
+    p.sprint = false;
     p.alive = true;
     p.respawnAt = 0;
     p.powerUntil = 0;
@@ -176,6 +177,89 @@ function revivePlayer(target) {
   sendEvent(target, "Sei tornato in gioco!");
 }
 
+function movePlayerOneStep(p, now) {
+  let nx = p.x + p.dir.x;
+  let ny = Math.max(0, Math.min(GRID_SIZE - 1, p.y + p.dir.y));
+
+  // Porte ENTRANCE (sinistra, y tra 10 e 28) ed EXIT (destra, y tra 14 e 35)
+  const inEntranceZone = ny >= 10 && ny <= 28;
+  const inExitZone = ny >= 14 && ny <= 35;
+
+  if (nx < 0 && inEntranceZone) {
+    nx = GRID_SIZE - 1;
+    ny = 24;
+    sendEvent(p, "Sei passato da ENTRANCE a EXIT!");
+  } else if (nx >= GRID_SIZE && inExitZone) {
+    nx = 0;
+    ny = 19;
+    sendEvent(p, "Sei passato da EXIT a ENTRANCE!");
+  } else {
+    nx = Math.max(0, Math.min(GRID_SIZE - 1, nx));
+  }
+
+  p.x = nx;
+  p.y = ny;
+
+  const coinIdx = coins.findIndex((c) => c.x === p.x && c.y === p.y);
+  if (coinIdx !== -1) {
+    coins.splice(coinIdx, 1);
+    p.score += 10;
+    spawnGhost();
+    spawnCoin();
+    broadcastEvent(`${p.name} (${p.team}) ha preso una moneta: è apparso un nuovo fantasma!`);
+  }
+
+  const triIdx = triangles.findIndex((t) => t.x === p.x && t.y === p.y);
+  if (triIdx !== -1) {
+    triangles.splice(triIdx, 1);
+    p.powerUntil = now + POWER_SECONDS * 1000;
+    p.score += 25;
+    spawnTriangle();
+    sendEvent(p, `Hai preso il triangolo! Per ${POWER_SECONDS}s puoi mangiare i giocatori avversari.`);
+  }
+
+  for (const mate of players.values()) {
+    if (mate.id === p.id || !mate.alive || !mate.confirmed) continue;
+    if (mate.team === p.team && mate.x === p.x && mate.y === p.y && now - p.lastHelpAt > 2500) {
+      p.lastHelpAt = now;
+      p.helpedCount += 1;
+      p.score += 5;
+      if (mate.powerUntil > 0 && mate.powerUntil > p.powerUntil) {
+        p.powerUntil = Math.max(p.powerUntil, now + 4000);
+      }
+      sendEvent(p, `Hai aiutato il compagno ${mate.name} della squadra ${p.team}!`);
+      sendEvent(mate, `Il compagno ${p.name} della squadra ${p.team} ti ha aiutato!`);
+    }
+  }
+
+  for (const other of players.values()) {
+    if (other.id === p.id || !other.alive || !other.confirmed) continue;
+    if (other.team !== p.team && other.x === p.x && other.y === p.y) {
+      const pPowered = p.powerUntil > now;
+      const otherPowered = other.powerUntil > now;
+
+      if (pPowered && !otherPowered) {
+        p.score += 50;
+        killPlayer(other, `Sei stato mangiato da ${p.name} (${p.team})! Rientrerai tra ${RESPAWN_SECONDS}s.`);
+        sendEvent(p, `Hai mangiato l'avversario ${other.name} (${other.team})!`);
+      } else if (otherPowered && !pPowered) {
+        other.score += 50;
+        killPlayer(p, `Hai provato a sfidare ${other.name} (${other.team}) senza triangolo! Rientrerai tra ${RESPAWN_SECONDS}s.`);
+        sendEvent(other, `Hai mangiato l'avversario ${p.name} (${p.team})!`);
+      } else if (pPowered && otherPowered) {
+        p.powerUntil = 0;
+        other.powerUntil = 0;
+        p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
+        p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
+      } else {
+        p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
+        p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
+        sendEvent(p, "Devi mangiare prima un triangolo per poter mangiare i giocatori avversari!");
+      }
+    }
+  }
+}
+
 function broadcastState() {
   const now = Date.now();
   const totalPlayers = players.size;
@@ -234,81 +318,44 @@ function stepSimulation() {
     if (!p.alive || !p.confirmed) continue;
     if (p.dir.x === 0 && p.dir.y === 0) continue;
 
-    p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x + p.dir.x));
-    p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y + p.dir.y));
-
-    const coinIdx = coins.findIndex((c) => c.x === p.x && c.y === p.y);
-    if (coinIdx !== -1) {
-      coins.splice(coinIdx, 1);
-      p.score += 10;
-      spawnGhost();
-      spawnCoin();
-      broadcastEvent(`${p.name} (${p.team}) ha preso una moneta: è apparso un nuovo fantasma!`);
-    }
-
-    const triIdx = triangles.findIndex((t) => t.x === p.x && t.y === p.y);
-    if (triIdx !== -1) {
-      triangles.splice(triIdx, 1);
-      p.powerUntil = now + POWER_SECONDS * 1000;
-      p.score += 25;
-      spawnTriangle();
-      sendEvent(p, `Hai preso il triangolo! Per ${POWER_SECONDS}s puoi mangiare i giocatori avversari.`);
-    }
-
-    for (const mate of players.values()) {
-      if (mate.id === p.id || !mate.alive || !mate.confirmed) continue;
-      if (mate.team === p.team && mate.x === p.x && mate.y === p.y && now - p.lastHelpAt > 2500) {
-        p.lastHelpAt = now;
-        p.helpedCount += 1;
-        p.score += 5;
-        if (mate.powerUntil > 0 && mate.powerUntil > p.powerUntil) {
-          p.powerUntil = Math.max(p.powerUntil, now + 4000);
-        }
-        sendEvent(p, `Hai aiutato il compagno ${mate.name} della squadra ${p.team}!`);
-        sendEvent(mate, `Il compagno ${p.name} della squadra ${p.team} ti ha aiutato!`);
-      }
-    }
-
-    for (const other of players.values()) {
-      if (other.id === p.id || !other.alive || !other.confirmed) continue;
-      if (other.team !== p.team && other.x === p.x && other.y === p.y) {
-        const pPowered = p.powerUntil > now;
-        const otherPowered = other.powerUntil > now;
-
-        if (pPowered && !otherPowered) {
-          p.score += 50;
-          killPlayer(other, `Sei stato mangiato da ${p.name} (${p.team})! Rientrerai tra ${RESPAWN_SECONDS}s.`);
-          sendEvent(p, `Hai mangiato l'avversario ${other.name} (${other.team})!`);
-        } else if (otherPowered && !pPowered) {
-          other.score += 50;
-          killPlayer(p, `Hai provato a sfidare ${other.name} (${other.team}) senza triangolo! Rientrerai tra ${RESPAWN_SECONDS}s.`);
-          sendEvent(other, `Hai mangiato l'avversario ${p.name} (${p.team})!`);
-        } else if (pPowered && otherPowered) {
-          p.powerUntil = 0;
-          other.powerUntil = 0;
-          p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
-          p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
-        } else {
-          p.x = Math.max(0, Math.min(GRID_SIZE - 1, p.x - p.dir.x));
-          p.y = Math.max(0, Math.min(GRID_SIZE - 1, p.y - p.dir.y));
-          sendEvent(p, "Devi mangiare prima un triangolo per poter mangiare i giocatori avversari!");
-        }
-      }
+    // Se Shift è premuto (sprint = true), fa 2 passi invece di 1
+    const steps = p.sprint ? 2 : 1;
+    for (let s = 0; s < steps; s++) {
+      if (!p.alive) break;
+      movePlayerOneStep(p, now);
     }
   }
 
-  const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+  // Fantasmi che seguono il giocatore vivo e confermato più vicino
+  const activePlayers = Array.from(players.values()).filter((p) => p.alive && p.confirmed);
   for (const g of ghosts) {
-    g.moveCooldown = (g.moveCooldown + 1) % 2;
+    g.moveCooldown = (g.moveCooldown + 1) % 3;
     if (g.moveCooldown !== 0) continue;
-    if (Math.random() < 0.35 || (g.dir.x === 0 && g.dir.y === 0)) {
-      g.dir = dirs[Math.floor(Math.random() * dirs.length)];
-    }
-    g.x = Math.max(0, Math.min(GRID_SIZE - 1, g.x + g.dir.x));
-    g.y = Math.max(0, Math.min(GRID_SIZE - 1, g.y + g.dir.y));
 
-    for (const p of players.values()) {
-      if (!p.alive || !p.confirmed) continue;
+    if (activePlayers.length > 0) {
+      let nearest = activePlayers[0];
+      let bestDist = Math.abs(nearest.x - g.x) + Math.abs(nearest.y - g.y);
+      for (const p of activePlayers) {
+        const d = Math.abs(p.x - g.x) + Math.abs(p.y - g.y);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = p;
+        }
+      }
+      const dx = nearest.x - g.x;
+      const dy = nearest.y - g.y;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        g.x += dx > 0 ? 1 : dx < 0 ? -1 : 0;
+      } else {
+        g.y += dy > 0 ? 1 : dy < 0 ? -1 : 0;
+      }
+    }
+
+    g.x = Math.max(0, Math.min(GRID_SIZE - 1, g.x));
+    g.y = Math.max(0, Math.min(GRID_SIZE - 1, g.y));
+
+    for (const p of activePlayers) {
+      if (!p.alive) continue;
       if (p.x === g.x && p.y === g.y) {
         killPlayer(p, `Sei stato mangiato da un fantasma! Rientrerai tra ${RESPAWN_SECONDS}s.`);
       }
@@ -335,6 +382,7 @@ wss.on("connection", (ws) => {
     x: startPos.x,
     y: startPos.y,
     dir: { x: 0, y: 0 },
+    sprint: false,
     score: 0,
     helpedCount: 0,
     powerUntil: 0,
@@ -366,6 +414,8 @@ wss.on("connection", (ws) => {
       broadcastEvent(`${player.name} (${player.team}) ha confermato la propria presenza.`);
       checkSessionReadiness();
       broadcastState();
+    } else if (data.type === "sprint") {
+      player.sprint = Boolean(data.active);
     } else if (data.type === "move" && typeof data.dx === "number" && typeof data.dy === "number") {
       const dx = data.dx > 0 ? 1 : data.dx < 0 ? -1 : 0;
       const dy = data.dy > 0 ? 1 : data.dy < 0 ? -1 : 0;
